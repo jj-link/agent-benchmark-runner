@@ -1,0 +1,16 @@
+jobs_dir: jobs
+n_concurrent_trials: 1
+n_attempts: 1
+agents:
+  - name: mini-swe-agent
+    model_name: openai/Qwen3.6-35B-A3B
+    kwargs:
+      model_class: litellm
+      config_yaml: |
+        agent:
+          step_limit: 250
+    env:
+      OPENAI_API_KEY: dummy
+      OPENAI_BASE_URL: http://172.17.0.1:8001/v1
+datasets:
+  - path: tasks

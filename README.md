@@ -1,59 +1,139 @@
-# [DeepSWE](https://deepswe.datacurve.ai/)
+# agent-benchmark-runner
 
-DeepSWE is a benchmark for measuring frontier coding agents on original, long-horizon software engineering tasks drawn from active open-source repositories. The benchmark includes 113 tasks across TypeScript, Go, Python, JavaScript, and Rust, with isolated environments and program-based verifiers.
+Local runner for the [DeepSWE](https://deepswe.datacurve.ai/) benchmark against an OpenAI-compatible server running on the host.
 
-## Task format
+This repo keeps the benchmark tasks and a small local wrapper so the normal workflow is:
 
-DeepSWE tasks use the [Harbor](https://www.harborframework.com/docs/tasks) task format:
+```bash
+./run-local.sh
+```
+
+## Layout
 
 ```text
-task.toml         Metadata: repository, base commit, language, prebuilt image, resource limits
-instruction.md    The prompt the agent sees
-environment/      Dockerfile that reproduces the prebuilt image (fallback if the image is unavailable)
-tests/            Verifier: test.sh (entry point) + test.patch (test additions, applied at grading time)
-solution/         Reference solution (held out from the agent; for human and AI reviewers)
+tasks/                         DeepSWE task set
+run-local.sh                   Local benchmark entrypoint
+local_server_bridge.py          HTTP bridge from task containers to host server
+pier-local-mini-swe-full.yaml   Full local mini-swe-agent config
+pier-local-mini-swe.yaml        Smaller local config
+jobs/                          Generated benchmark runs, ignored by git
 ```
 
-The verifier exercises the behavior the prompt describes. It accepts any solution whose observable behavior is correct, regardless of internal symbol names or structure.
-The reference patch in `solution/` is never used at grading time; it exists so reviewers can spot-check correctness offline.
+## Requirements
 
-## Quickstart
+- Docker
+- `pier` / `datacurve-pier`
+- A host OpenAI-compatible server listening on `127.0.0.1:8000`
 
-Use [Pier](https://github.com/datacurve-ai/pier) to run the benchmark:
+The task containers call the server through:
+
+```text
+http://172.17.0.1:8001/v1
+```
+
+`run-local.sh` starts `local_server_bridge.py` automatically if the bridge is not already running.
+
+## Run
+
+Start a model server from the serving checkout, for example:
 
 ```bash
-git clone https://github.com/datacurve-ai/deep-swe
-uv tool install datacurve-pier
-
-# Claude Opus 4.7 via Claude Code
-export ANTHROPIC_API_KEY=...
-pier run -p deep-swe/tasks --agent mini-swe-agent --model anthropic/claude-opus-4-7
-
-# GPT-5.5 via Codex
-export OPENAI_API_KEY=...
-pier run -p deep-swe/tasks --agent mini-swe-agent --model openai/gpt-5.5
+cd ~/Projects/personal/test
+./serve.sh sglang qwen36_27b_fp8
 ```
 
-## What is Pier
-
-[Pier](https://github.com/datacurve-ai/pier) is a [Harbor](https://www.harborframework.com/docs/tasks)-compatible framework for sandboxed coding-agent evals. It began as a fork of Harbor to support CLI agents in air-gapped tasks: Harbor blocks all outbound traffic in `allow_internet = false` tasks, including dependency installs and LLM API calls. Pier adds per-agent network allowlists, giving agents only the network access they need while keeping the task environment isolated.
-
-Pier also adds more complete trajectory metadata, a better trajectory viewer, and `pier critique run` for analyzing agent trajectories. All leaderboard scores were produced with Pier running `mini-swe-agent` on Modal.
-
-### Agents and models
-
-`mini-swe-agent` is model-agnostic. Pier also drives `claude-code`, `codex`, `gemini-cli`, and `opencode` directly. Pass `--env modal` to run in parallel sandboxes on Modal.
-
-### Subsets and single tasks
-
-Deterministic random subset of the 113-task corpus:
+Then run the benchmark:
 
 ```bash
-pier run -p deep-swe/tasks --agent mini-swe-agent --n-tasks 10 --sample-seed 0
+cd ~/Projects/personal/agent-benchmark-runner
+./run-local.sh
 ```
 
-Single task:
+## What `run-local.sh` Does
+
+- Removes stale benchmark Docker containers and networks.
+- Starts the local server bridge on port `8001`.
+- Detects the served model from `/v1/models`.
+- Writes a temporary Pier config with that model name.
+- Applies Qwen3.6 coding sampling settings when the served model is Qwen3.6.
+- Chooses benchmark concurrency automatically when possible.
+- Warms up the server before starting Pier.
+- Runs:
 
 ```bash
-pier run -p deep-swe/tasks/<task-id> --agent mini-swe-agent
+pier run -c <generated-config> --yes --debug
 ```
+
+## Concurrency
+
+Default:
+
+```bash
+./run-local.sh
+```
+
+This uses auto concurrency.
+
+Manual override:
+
+```bash
+DEEPSWE_CONCURRENCY=1 ./run-local.sh
+```
+
+For SGLang long-context runs, auto reads the server logs for KV tokens, context length, and `max_running_requests`, then uses the safe long-context value.
+
+For vLLM runs, auto reads vLLM KV/concurrency log lines.
+
+## Warmup
+
+Warmup is enabled by default.
+
+Disable it:
+
+```bash
+SERVER_WARMUP=0 ./run-local.sh
+```
+
+Change warmup prompt sizes:
+
+```bash
+SERVER_WARMUP_TOKENS=1024,8192 ./run-local.sh
+```
+
+## Generated Files
+
+Generated run artifacts go under:
+
+```text
+jobs/
+```
+
+They are ignored by git.
+
+Bridge logs default to:
+
+```text
+/tmp/deepswe-server-bridge.log
+```
+
+## Troubleshooting
+
+Check the active model server:
+
+```bash
+curl http://127.0.0.1:8000/v1/models
+```
+
+Check the bridge:
+
+```bash
+curl http://172.17.0.1:8001/v1/models
+```
+
+Check running benchmark containers:
+
+```bash
+docker ps
+```
+
+If Docker networks or old benchmark containers pile up, rerun `./run-local.sh`; startup cleanup handles the stale DeepSWE containers and networks.
